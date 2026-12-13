@@ -70,6 +70,11 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 		cmdq_error(item, "target pane has exited");
 		return (CMD_RETURN_ERROR);
 	}
+	if (wp->paste_client != NULL &&
+	    wp->paste_client->paste_target == CLIENT_PASTE_PANE) {
+		cmdq_error(item, "target pane is receiving a paste");
+		return (CMD_RETURN_ERROR);
+	}
 
 	bufname = NULL;
 	if (args_has(args, 'b'))

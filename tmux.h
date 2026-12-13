@@ -1403,6 +1403,10 @@ struct visible_ranges {
 
 /* Child window structure. */
 struct window_pane {
+	struct client	*paste_client;
+	int		 paste_bracket;
+	TAILQ_ENTRY(window_pane) paste_entry;
+
 	u_int		 id;
 	int		 references;
 	u_int		 active_point;
@@ -1851,6 +1855,7 @@ struct key_event {
 	key_code		 key;
 	struct mouse_event	 m;
 	enum key_event_delivery	 delivered;
+	u_int			 paste_generation;
 
 	char			*buf;
 	size_t			 len;
@@ -2316,7 +2321,6 @@ enum client_paste_target {
 	CLIENT_PASTE_NONE,
 	CLIENT_PASTE_STATUS,
 	CLIENT_PASTE_PANE_PROMPT,
-	CLIENT_PASTE_POPUP,
 	CLIENT_PASTE_PANE
 };
 
@@ -2548,10 +2552,12 @@ struct client {
 	key_code		 last_key;
 	time_t			 paste_time;
 	enum client_paste_target paste_target;
+	u_int			 paste_generation;
 	u_int			 paste_pending;
 	u_int			 paste_deferred;
 	struct prompt_paste	 paste_prompt;
 	u_int			 paste_prompt_pane;
+	struct window_panes	 paste_panes;
 
 	int			 message_ignore_keys;
 	int			 message_ignore_styles;
@@ -3559,6 +3565,7 @@ void	 server_client_set_program_status(struct client *);
 void	 server_client_program_status_changed(struct window_pane *);
 void	 server_client_lost(struct client *);
 void	 server_client_suspend(struct client *);
+void	 server_client_paste_cancel(struct client *);
 void	 server_client_detach(struct client *, enum msgtype);
 void	 server_client_exec(struct client *, const char *);
 int	 server_client_loop(void);
@@ -4015,8 +4022,16 @@ void		 window_pane_reset_mode_all(struct window_pane *);
 int		 window_pane_key(struct window_pane *, struct client *,
 		     struct session *, struct winlink *, key_code,
 		     struct mouse_event *);
-void		 window_pane_paste(struct window_pane *, key_code,
-		     const char *, size_t);
+void		 window_pane_paste(struct window_pane *, const char *, size_t);
+int		 window_pane_paste_start(struct window_pane *,
+		     struct client *);
+void		 window_pane_paste_write(struct client *, const char *,
+		     size_t);
+void		 window_pane_paste_marker(struct client *, const char *);
+void		 window_pane_paste_end(struct client *, int);
+void		 window_pane_paste_close(struct window_pane *);
+void		 window_pane_paste_clear(struct window_pane *);
+void		 window_pane_paste_unmatched(struct window_pane *);
 void		 window_pane_set_prompt(struct window_pane *, struct client *,
 		     struct cmd_find_state *, const char *, const char *,
 		     status_prompt_input_cb, prompt_free_cb, void *, int,

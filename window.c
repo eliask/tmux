@@ -1654,6 +1654,7 @@ window_pane_utmp_remove(__unused struct window_pane *wp)
 static void
 window_pane_destroy(struct window_pane *wp)
 {
+	window_pane_paste_clear(wp);
 	window_pane_wait_finish(wp);
 	spawn_editor_finish(wp);
 
@@ -2146,21 +2147,32 @@ window_pane_prompt_key(struct window_pane *wp, struct client *c, key_code key,
 	return (result);
 }
 
+/* Can this pane accept pasted bytes? */
+static int
+window_pane_can_paste(struct window_pane *wp)
+{
+	return (TAILQ_EMPTY(&wp->modes) &&
+	    !window_pane_exited(wp) &&
+	    (~wp->flags & PANE_INPUTOFF));
+}
+
+/* Is this other pane eligible to receive a synchronized paste? */
+static int
+window_pane_can_copy_paste(struct window_pane *wp, struct window_pane *other)
+{
+	return (other != wp &&
+	    window_pane_can_paste(other) &&
+	    window_pane_is_visible(other) &&
+	    options_get_number(other->options, "synchronize-panes"));
+}
+
 static void
-window_pane_copy_paste(struct window_pane *wp, key_code key, const char *buf,
-    size_t len)
+window_pane_copy_paste(struct window_pane *wp, const char *buf, size_t len)
 {
 	struct window_pane	*loop;
 
 	TAILQ_FOREACH(loop, &wp->window->panes, entry) {
-		if (loop != wp &&
-		    TAILQ_EMPTY(&loop->modes) &&
-		    loop->fd != -1 &&
-		    (~loop->flags & PANE_INPUTOFF) &&
-		    window_pane_is_visible(loop) &&
-		    options_get_number(loop->options, "synchronize-panes") &&
-		    (!KEYC_IS_PASTE(key) ||
-		    (loop->screen->mode & MODE_BRACKETPASTE))) {
+		if (window_pane_can_copy_paste(wp, loop)) {
 			log_debug("%s: %.*s", __func__, (int)len, buf);
 			bufferevent_write(loop->event, buf, len);
 		}
@@ -2173,33 +2185,158 @@ window_pane_copy_key(struct window_pane *wp, key_code key)
 	struct window_pane	*loop;
 
 	TAILQ_FOREACH(loop, &wp->window->panes, entry) {
-		if (loop != wp &&
-		    TAILQ_EMPTY(&loop->modes) &&
-		    loop->fd != -1 &&
-		    (~loop->flags & PANE_INPUTOFF) &&
-		    window_pane_is_visible(loop) &&
-		    options_get_number(loop->options, "synchronize-panes"))
+		if (window_pane_can_copy_paste(wp, loop))
 			input_key_pane(loop, key, NULL);
 	}
 }
 
 void
-window_pane_paste(struct window_pane *wp, key_code key, const char *buf,
-    size_t len)
+window_pane_paste(struct window_pane *wp, const char *buf, size_t len)
 {
-	if (!TAILQ_EMPTY(&wp->modes))
+	if (!window_pane_can_paste(wp))
 		return;
 
-	if (wp->fd == -1 || wp->flags & PANE_INPUTOFF)
-		return;
-
-	if (!KEYC_IS_PASTE(key) || (wp->screen->mode & MODE_BRACKETPASTE)) {
-		log_debug("%s: %.*s", __func__, (int)len, buf);
-		bufferevent_write(wp->event, buf, len);
-	}
+	log_debug("%s: %.*s", __func__, (int)len, buf);
+	bufferevent_write(wp->event, buf, len);
 
 	if (options_get_number(wp->options, "synchronize-panes"))
-		window_pane_copy_paste(wp, key, buf, len);
+		window_pane_copy_paste(wp, buf, len);
+}
+
+/* Add a pane to the recipients of this client's bracketed paste. */
+static int
+window_pane_paste_add(struct window_pane *wp, struct client *c)
+{
+	if (wp->paste_client != NULL) {
+		/* A pane kept for a late rest does not block a new paste. */
+		if (wp->paste_client->paste_target == CLIENT_PASTE_PANE)
+			return (0);
+		window_pane_paste_clear(wp);
+	}
+	wp->paste_client = c;
+	wp->paste_bracket = !!(wp->screen->mode & MODE_BRACKETPASTE);
+	TAILQ_INSERT_TAIL(&c->paste_panes, wp, paste_entry);
+	return (1);
+}
+
+/* Remove a pane from the recipients of a bracketed paste. */
+void
+window_pane_paste_clear(struct window_pane *wp)
+{
+	if (wp->paste_client != NULL) {
+		TAILQ_REMOVE(&wp->paste_client->paste_panes, wp, paste_entry);
+		wp->paste_client = NULL;
+	}
+}
+
+/* Snapshot the recipients and send the start marker where supported. */
+int
+window_pane_paste_start(struct window_pane *wp, struct client *c)
+{
+	struct window_pane	*loop;
+
+	if (wp == NULL || !window_pane_can_paste(wp))
+		return (0);
+	if (!window_pane_paste_add(wp, c))
+		return (1);
+	if ((~wp->flags & PANE_CAPTUREALLKEYS) &&
+	    options_get_number(wp->options, "synchronize-panes")) {
+		TAILQ_FOREACH(loop, &wp->window->panes, entry) {
+			if (window_pane_can_copy_paste(wp, loop) &&
+			    !window_pane_paste_add(loop, c)) {
+				window_pane_paste_end(c, 0);
+				return (1);
+			}
+		}
+	}
+	window_pane_paste_marker(c, BRACKET_PASTE_START);
+	return (0);
+}
+
+/* Send the next bytes to the original recipients of a bracketed paste. */
+void
+window_pane_paste_write(struct client *c, const char *buf, size_t len)
+{
+	struct window_pane	*wp;
+
+	TAILQ_FOREACH(wp, &c->paste_panes, paste_entry) {
+		if (!window_pane_exited(wp))
+			bufferevent_write(wp->event, buf, len);
+	}
+}
+
+/* Send a marker to the recipients that had bracketed paste enabled. */
+void
+window_pane_paste_marker(struct client *c, const char *marker)
+{
+	struct window_pane	*wp;
+
+	TAILQ_FOREACH(wp, &c->paste_panes, paste_entry) {
+		if (wp->paste_bracket && !window_pane_exited(wp))
+			bufferevent_write(wp->event, marker, strlen(marker));
+	}
+}
+
+/* Close a recipient's open framing if it still has its original process. */
+void
+window_pane_paste_close(struct window_pane *wp)
+{
+	if (wp->paste_client == NULL)
+		return;
+	if (wp->paste_client->paste_target == CLIENT_PASTE_PANE &&
+	    wp->paste_bracket &&
+	    !window_pane_exited(wp)) {
+		bufferevent_write(wp->event, BRACKET_PASTE_END,
+		    sizeof BRACKET_PASTE_END - 1);
+	}
+	window_pane_paste_clear(wp);
+}
+
+/* Release the recipients and, if requested, write the closing marker. */
+void
+window_pane_paste_end(struct client *c, int close)
+{
+	struct window_pane	*wp;
+
+	while ((wp = TAILQ_FIRST(&c->paste_panes)) != NULL) {
+		if (close)
+			window_pane_paste_close(wp);
+		else
+			window_pane_paste_clear(wp);
+	}
+}
+
+/* Send an end marker to a pane unless it is receiving a paste. */
+static void
+window_pane_paste_unmatched1(struct window_pane *wp)
+{
+	if (!window_pane_can_paste(wp) ||
+	    (~wp->screen->mode & MODE_BRACKETPASTE))
+		return;
+	if (wp->paste_client != NULL &&
+	    wp->paste_client->paste_target == CLIENT_PASTE_PANE)
+		return;
+	bufferevent_write(wp->event, BRACKET_PASTE_END,
+	    sizeof BRACKET_PASTE_END - 1);
+}
+
+/*
+ * Send an end marker whose start arrived as typed keys to the pane and the
+ * panes synchronized with it.
+ */
+void
+window_pane_paste_unmatched(struct window_pane *wp)
+{
+	struct window_pane	*loop;
+
+	window_pane_paste_unmatched1(wp);
+	if ((~wp->flags & PANE_CAPTUREALLKEYS) &&
+	    options_get_number(wp->options, "synchronize-panes")) {
+		TAILQ_FOREACH(loop, &wp->window->panes, entry) {
+			if (window_pane_can_copy_paste(wp, loop))
+				window_pane_paste_unmatched1(loop);
+		}
+	}
 }
 
 int
