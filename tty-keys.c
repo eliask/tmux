@@ -880,12 +880,10 @@ static void
 tty_keys_paste_start(struct tty *tty, const char *buf, size_t len)
 {
 	struct client	*c = tty->client;
-	struct timeval	 tv = { .tv_sec = CLIENT_PASTE_TIME_LIMIT };
 
 	c->flags &= ~(CLIENT_ASSUMEPASTE|CLIENT_PASTETIMEOUT);
 	c->flags |= CLIENT_BRACKETPASTE;
-	evtimer_set(&tty->paste_timer, tty_keys_paste_timeout, tty);
-	evtimer_add(&tty->paste_timer, &tv);
+	tty_keys_paste_activity(tty);
 	tty_keys_send(tty, KEYC_PASTE_START|KEYC_PASTE, NULL, buf, len);
 }
 
@@ -904,6 +902,19 @@ tty_keys_paste_late(const char *buf, size_t len)
 		return (0);
 	return (memmem(buf, end - buf, BRACKET_PASTE_START,
 	    sizeof BRACKET_PASTE_START - 1) == NULL);
+}
+
+/* Restart the idle timer whenever bytes arrive within a paste. */
+void
+tty_keys_paste_activity(struct tty *tty)
+{
+	struct timeval	tv = { .tv_sec = CLIENT_PASTE_TIME_LIMIT };
+
+	if (~tty->client->flags & CLIENT_BRACKETPASTE)
+		return;
+	if (!evtimer_initialized(&tty->paste_timer))
+		evtimer_set(&tty->paste_timer, tty_keys_paste_timeout, tty);
+	evtimer_add(&tty->paste_timer, &tv);
 }
 
 /* Drop any partial paste input when the client stops using the terminal. */

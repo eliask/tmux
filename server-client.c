@@ -2262,9 +2262,6 @@ server_client_handle_key0(struct client *c, struct key_event *event,
 		if (stage == KEY_WAITING && c->paste_deferred != 0)
 			return (1);
 		if (key != KEYC_PASTE_START) {
-			if (stage == KEY_WAITING &&
-			    c->paste_target == CLIENT_PASTE_PANE)
-				return (1);
 			server_client_paste_deliver(c, event);
 			return (0);
 		}
