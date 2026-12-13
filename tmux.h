@@ -2009,6 +2009,7 @@ struct tty {
 			    struct mouse_event *);
 
 	struct event	 key_timer;
+	struct event	 paste_timer;
 	struct tty_key	*key_tree;
 
 	struct window	*scroll_window;
@@ -2212,6 +2213,9 @@ struct cmd_parse_input {
 #define CMDQ_KEY 0x4
 #define CMDQ_PROMPT 0x8
 #define CMDQ_KEYOFFERED 0x10
+#define CMDQ_PASTE 0x20
+#define CMDQ_PASTEOFFERED 0x40
+#define CMDQ_PASTESTART 0x80
 
 /* Command queue state flags. */
 #define CMDQ_STATE_REPEAT 0x1
@@ -2304,6 +2308,23 @@ RB_HEAD(client_files, client_file);
 
 /* Maximum time to be pasting. */
 #define CLIENT_PASTE_TIME_LIMIT 5
+
+#define BRACKET_PASTE_START "\033[200~"
+#define BRACKET_PASTE_END   "\033[201~"
+
+enum client_paste_target {
+	CLIENT_PASTE_NONE,
+	CLIENT_PASTE_STATUS,
+	CLIENT_PASTE_PANE_PROMPT,
+	CLIENT_PASTE_POPUP,
+	CLIENT_PASTE_PANE
+};
+
+struct prompt_paste {
+	uint64_t	id;
+	int		stopped;
+	int		changed;
+};
 
 /* Prompt type. */
 #define PROMPT_NTYPES 2
@@ -2494,6 +2515,7 @@ struct client {
 #define CLIENT_NO_DETACH_ON_DESTROY 0x8000000000ULL
 #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
 #define CLIENT_SIDESTATUSOFF 0x20000000000ULL
+#define CLIENT_PASTETIMEOUT 0x40000000000ULL
 #define CLIENT_ALLREDRAWFLAGS		\
 	(CLIENT_REDRAWWINDOW|		\
 	 CLIENT_REDRAWSTATUS|		\
@@ -2525,6 +2547,11 @@ struct client {
 	struct key_table	*keytable;
 	key_code		 last_key;
 	time_t			 paste_time;
+	enum client_paste_target paste_target;
+	u_int			 paste_pending;
+	u_int			 paste_deferred;
+	struct prompt_paste	 paste_prompt;
+	u_int			 paste_prompt_pane;
 
 	int			 message_ignore_keys;
 	int			 message_ignore_styles;
@@ -3243,6 +3270,7 @@ const struct utf8_data *tty_acs_rounded_borders(int);
 void		tty_keys_build(struct tty *);
 void		tty_keys_free(struct tty *);
 int		tty_keys_next(struct tty *);
+void		tty_keys_paste_cancel(struct tty *);
 int		tty_keys_colours(struct tty *, const char *, size_t, size_t *,
 		     int *, int *);
 
@@ -3413,6 +3441,7 @@ void		 cmdq_continue(struct cmdq_item *);
 u_int		 cmdq_next(struct client *);
 struct cmdq_item *cmdq_running(struct client *);
 void		 cmdq_add_flags(struct cmdq_item *, int);
+void		 cmdq_offer_again(struct client *);
 void		 cmdq_guard(struct cmdq_item *, const char *, int);
 void printflike(2, 3) cmdq_print(struct cmdq_item *, const char *, ...);
 void 		 cmdq_print_data(struct cmdq_item *, struct evbuffer *);
@@ -3519,7 +3548,8 @@ int	 server_client_check_nested(struct client *);
 int	 server_client_handle_key(struct client *, struct key_event *);
 int	 server_client_handle_key_after(struct client *, struct key_event *,
 	     struct cmdq_item *, struct cmdq_item **);
-int	 server_client_key_prompt(struct cmdq_item *, void *);
+int	 server_client_key_prompt(struct cmdq_item *, void *, int);
+void	 server_client_key_unoffer(struct cmdq_item *, void *);
 struct client *server_client_create(int);
 int	 server_client_open(struct client *, char **);
 void	 server_client_unref(struct client *);
@@ -3604,7 +3634,8 @@ void	 prompt_free(struct prompt *);
 void	 prompt_incremental_start(struct prompt *);
 void	 prompt_set_cursor(struct prompt *, struct screen *);
 void	 prompt_draw(struct prompt *, struct prompt_draw_data *);
-enum prompt_key_result prompt_key(struct prompt *, key_code, int *);
+enum prompt_key_result prompt_key(struct prompt *, key_code,
+	     struct prompt_paste *, int *);
 enum prompt_key_result prompt_mouse(struct prompt *, u_int, u_int, u_int,
 	     int *);
 void	 prompt_update(struct prompt *, const char *, const char *);
@@ -3983,8 +4014,8 @@ void		 window_pane_reset_mode_all(struct window_pane *);
 int		 window_pane_key(struct window_pane *, struct client *,
 		     struct session *, struct winlink *, key_code,
 		     struct mouse_event *);
-void		 window_pane_paste(struct window_pane *, key_code, char *,
-		     size_t);
+void		 window_pane_paste(struct window_pane *, key_code,
+		     const char *, size_t);
 void		 window_pane_set_prompt(struct window_pane *, struct client *,
 		     struct cmd_find_state *, const char *, const char *,
 		     status_prompt_input_cb, prompt_free_cb, void *, int,
