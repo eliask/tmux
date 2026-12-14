@@ -9030,6 +9030,15 @@ By default, control characters are sanitized with
 .Xr vis 3 ;
 .Fl S
 disables this.
+Without
+.Fl S ,
+the paste is refused if the pane's terminal settings could still turn it
+into a signal: if the interrupt, quit or suspend character is one that
+sanitizing leaves alone or that appears in the paste bracket control codes, or
+if
+.Dv ISTRIP
+is set.
+A bracketed paste from the terminal is refused in the same way.
 With
 .Fl d ,
 also delete the paste buffer.

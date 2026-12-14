@@ -2229,23 +2229,89 @@ window_pane_paste_clear(struct window_pane *wp)
 	}
 }
 
+/*
+ * Could the pane's tty turn escaped paste text if text is set, or the paste
+ * markers if bracket is set, into a signal? Escaping leaves printable
+ * characters, tab, newline, return, backspace, bell and bytes with the top bit
+ * set, the markers carry ESC, and with ISTRIP the tty clears the top bit
+ * before it looks for signal characters.
+ */
+int
+window_pane_paste_signals(struct window_pane *wp, int text, int bracket)
+{
+	static const int	 signals[] = {
+		VINTR, VQUIT, VSUSP,
+#ifdef VDSUSP
+		VDSUSP,
+#endif
+	};
+	struct termios		 tio;
+	char			 buf[5];
+	u_int			 i;
+	cc_t			 cc;
+
+	if (wp->fd == -1 || tcgetattr(wp->fd, &tio) != 0)
+		return (0);
+	if (~tio.c_lflag & ISIG)
+		return (0);
+	for (i = 0; i < nitems(signals); i++) {
+#ifdef VDSUSP
+		if (signals[i] == VDSUSP && (~tio.c_lflag & IEXTEN))
+			continue;
+#endif
+		cc = tio.c_cc[signals[i]];
+		if (cc == _POSIX_VDISABLE)
+			continue;
+		if (bracket && cc != '\0' &&
+		    (strchr(BRACKET_PASTE_START, cc) != NULL ||
+		    strchr(BRACKET_PASTE_END, cc) != NULL))
+			return (1);
+		if (!text)
+			continue;
+		if ((tio.c_iflag & ISTRIP) || (cc & 0x80))
+			return (1);
+		vis(buf, cc, VIS_SAFE|VIS_NOSLASH, 0);
+		if (buf[0] == (char)cc && buf[1] == '\0')
+			return (1);
+	}
+	return (0);
+}
+
 /* Snapshot the recipients and send the start marker where supported. */
 int
-window_pane_paste_start(struct window_pane *wp, struct client *c)
+window_pane_paste_start(struct window_pane *wp, struct client *c,
+    const char **cause)
 {
 	struct window_pane	*loop;
+	int			 sync;
 
 	if (wp == NULL || !window_pane_can_paste(wp))
 		return (0);
+	sync = (~wp->flags & PANE_CAPTUREALLKEYS) &&
+	    options_get_number(wp->options, "synchronize-panes");
+
+	*cause = "Pane settings could turn paste into a signal";
+	if (window_pane_paste_signals(wp, 1,
+	    wp->screen->mode & MODE_BRACKETPASTE))
+		return (-1);
+	if (sync) {
+		TAILQ_FOREACH(loop, &wp->window->panes, entry) {
+			if (window_pane_can_copy_paste(wp, loop) &&
+			    window_pane_paste_signals(loop, 1,
+			    loop->screen->mode & MODE_BRACKETPASTE))
+				return (-1);
+		}
+	}
+
+	*cause = "Pane already receiving a paste";
 	if (!window_pane_paste_add(wp, c))
-		return (1);
-	if ((~wp->flags & PANE_CAPTUREALLKEYS) &&
-	    options_get_number(wp->options, "synchronize-panes")) {
+		return (-1);
+	if (sync) {
 		TAILQ_FOREACH(loop, &wp->window->panes, entry) {
 			if (window_pane_can_copy_paste(wp, loop) &&
 			    !window_pane_paste_add(loop, c)) {
 				window_pane_paste_end(c, 0);
-				return (1);
+				return (-1);
 			}
 		}
 	}
@@ -2306,7 +2372,10 @@ window_pane_paste_end(struct client *c, int close)
 	}
 }
 
-/* Send an end marker to a pane unless it is receiving a paste. */
+/*
+ * Send an end marker to a pane unless it is receiving a paste or its tty
+ * could turn the marker into a signal.
+ */
 static void
 window_pane_paste_unmatched1(struct window_pane *wp)
 {
@@ -2315,6 +2384,8 @@ window_pane_paste_unmatched1(struct window_pane *wp)
 		return;
 	if (wp->paste_client != NULL &&
 	    wp->paste_client->paste_target == CLIENT_PASTE_PANE)
+		return;
+	if (window_pane_paste_signals(wp, 0, 1))
 		return;
 	bufferevent_write(wp->event, BRACKET_PASTE_END,
 	    sizeof BRACKET_PASTE_END - 1);

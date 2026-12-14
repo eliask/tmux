@@ -1786,6 +1786,8 @@ static int
 server_client_paste_start(struct client *c, struct key_event *event,
     enum client_paste_target target, struct window_pane *wp)
 {
+	const char	*cause;
+
 	if (!server_client_is_default_key_table(c, c->keytable) ||
 	    (c->flags & CLIENT_REPEAT)) {
 		server_client_set_key_table(c, NULL);
@@ -1796,10 +1798,9 @@ server_client_paste_start(struct client *c, struct key_event *event,
 	window_pane_paste_end(c, 0);
 	c->paste_target = target;
 	if (target == CLIENT_PASTE_PANE) {
-		if (window_pane_paste_start(wp, c)) {
+		if (window_pane_paste_start(wp, c, &cause) != 0) {
 			c->paste_target = CLIENT_PASTE_NONE;
-			status_message_set(c, -1, 1, 0, 0,
-			    "Pane already receiving a paste");
+			status_message_set(c, -1, 1, 0, 0, "%s", cause);
 		}
 	} else {
 		if (target == CLIENT_PASTE_PANE_PROMPT)

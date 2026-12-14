@@ -100,6 +100,13 @@ cmd_paste_buffer_exec(struct cmd *self, struct cmdq_item *item)
 		}
 		seplen = strlen(sepstr);
 
+		if (!args_has(args, 'S') && window_pane_paste_signals(wp, 1,
+		    bracket && (wp->screen->mode & MODE_BRACKETPASTE))) {
+			cmdq_error(item, "pane settings could turn paste into "
+			    "a signal");
+			return (CMD_RETURN_ERROR);
+		}
+
 		if (bracket && (wp->screen->mode & MODE_BRACKETPASTE))
 			bufferevent_write(wp->event, "\033[200~", 6);
 

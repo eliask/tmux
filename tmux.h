@@ -4023,8 +4023,9 @@ int		 window_pane_key(struct window_pane *, struct client *,
 		     struct session *, struct winlink *, key_code,
 		     struct mouse_event *);
 void		 window_pane_paste(struct window_pane *, const char *, size_t);
+int		 window_pane_paste_signals(struct window_pane *, int, int);
 int		 window_pane_paste_start(struct window_pane *,
-		     struct client *);
+		     struct client *, const char **);
 void		 window_pane_paste_write(struct client *, const char *,
 		     size_t);
 void		 window_pane_paste_marker(struct client *, const char *);
